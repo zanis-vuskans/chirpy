@@ -1,21 +1,25 @@
 
 package main
-import _ "github.com/lib/pq"
 import (
+    "database/sql"
     "encoding/json"
     "fmt"
-	"strings"
+    "log"
     "net/http"
+    "os"
+    "strings"
     "sync/atomic"
-	"os"
-	"github.com/joho/godotenv"
-	"log"
+
+    "github.com/joho/godotenv"
+    "github.com/zanis-vuskans/chirpy/internal/database"
+    _ "github.com/lib/pq"
 )
 
 
 
 type apiConfig struct {
 	fileserverHits atomic.Int32
+	db             *database.Queries
 }
 
 // Middleware that increments the counter for every request
@@ -53,13 +57,15 @@ func main() {
 	if err != nil {
 		log.Fatal("Error connecting to the database: ", err)
 	}
-	
+
 	dbQueries := database.New(db)
 
 	const port = "8080"
 	
 
-	apiCfg := apiConfig{}
+	apiCfg := apiConfig{
+		db: dbQueries,
+	}
 
 	// Create a new ServeMux
 	mux := http.NewServeMux()
@@ -150,7 +156,7 @@ func main() {
 
 	fmt.Println("Server starting on port", port)
 
-	err := server.ListenAndServe()
+	err = server.ListenAndServe()
 	if err != nil {
 		fmt.Println("Server error:", err)
 	}
