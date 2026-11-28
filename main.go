@@ -9,7 +9,11 @@ import (
     "os"
     "strings"
     "sync/atomic"
+	"github.com/google/uuid"
+	"time"
+	"context"
 
+	
     "github.com/joho/godotenv"
     "github.com/zanis-vuskans/chirpy/internal/database"
     _ "github.com/lib/pq"
@@ -22,6 +26,25 @@ type apiConfig struct {
 	db             *database.Queries
 }
 
+type chirpRequest struct {
+    Body string `json:"body"`
+}
+
+type createUserRequest struct {
+    Email string `json:"email"`
+}
+
+type chirpResponse struct {
+    Error string `json:"error,omitempty"`
+    CleanedBody string `json:"cleaned_body,omitempty"`
+}
+type User struct {
+	ID        uuid.UUID `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Email     string    `json:"email"`
+}
+
 // Middleware that increments the counter for every request
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -31,13 +54,19 @@ func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 	})
 }
 
-type chirpRequest struct {
-    Body string `json:"body"`
-}
+// add user to database
+func (cfg *apiConfig) createUser(email string) (User, error) {
+	user, err := cfg.db.CreateUser(context.Background(), email)
+	if err != nil {
+		return User{}, err
+	}
 
-type chirpResponse struct {
-    Error string `json:"error,omitempty"`
-    CleanedBody string `json:"cleaned_body,omitempty"`
+	return User{
+		ID:        user.ID,
+		CreatedAt: user.CreatedAt,
+		UpdatedAt: user.UpdatedAt,
+		Email:     user.Email,
+	}, nil
 }
 
 func main() {
@@ -47,8 +76,9 @@ func main() {
         log.Fatal("Error loading .env file")
     }
 
-    // Get database connection string
+    // Get environment variables
     dbURL := os.Getenv("DB_URL")
+	platform := os.Getenv("PLATFORM")
 
 	//Open database connection
 	db, err := sql.Open("postgres", dbURL)
@@ -140,13 +170,54 @@ func main() {
 		w.Write([]byte("OK"))
 	})
 
+	// Reset hits endpoint
 	mux.HandleFunc("POST /admin/reset", func(w http.ResponseWriter, r *http.Request) {
-		apiCfg.fileserverHits.Store(0)
 
+		if platform != "dev" {
+			http.Error(w, "Reset endpoint is only available in dev environment", http.StatusForbidden)
+			return
+		}
+		
+		err := apiCfg.db.DeleteAllUsers(r.Context())
+		if err != nil {
+			log.Printf("Failed to delete users: %v", err)
+			http.Error(w, "Failed to delete users", http.StatusInternalServerError)
+			return
+		}
+
+
+
+		apiCfg.fileserverHits.Store(0)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("Hits reset to 0"))
 	})
+
+	// users endpoint
+	mux.HandleFunc("POST /api/users", func(w http.ResponseWriter, r *http.Request) {
+		// Decode JSON request body
+		decoder := json.NewDecoder(r.Body)
+		var req createUserRequest
+		err := decoder.Decode(&req)
+		if err != nil {
+			http.Error(w, "Invalid JSON", http.StatusBadRequest)
+			return
+		}
+		createdUser, err := apiCfg.createUser(req.Email)
+		if err != nil {
+			log.Printf("Failed to create user: %v", err)
+			http.Error(w, "Failed to create user", http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(createdUser)
+
+	})
+
+
+
 
 	// Create the HTTP server
 	server := &http.Server{
