@@ -7,7 +7,12 @@ import (
 	"strings"
     "net/http"
     "sync/atomic"
+	"os"
+	"github.com/joho/godotenv"
+	"log"
 )
+
+
 
 type apiConfig struct {
 	fileserverHits atomic.Int32
@@ -32,7 +37,27 @@ type chirpResponse struct {
 }
 
 func main() {
+	// Load environment variables from .env
+    err := godotenv.Load()
+    if err != nil {
+        log.Fatal("Error loading .env file")
+    }
+
+    // Get database connection string
+    dbURL := os.Getenv("DB_URL")
+
+	//Open database connection
+	db, err := sql.Open("postgres", dbURL)
+
+	// Check if the connection is successful
+	if err != nil {
+		log.Fatal("Error connecting to the database: ", err)
+	}
+	
+	dbQueries := database.New(db)
+
 	const port = "8080"
+	
 
 	apiCfg := apiConfig{}
 
