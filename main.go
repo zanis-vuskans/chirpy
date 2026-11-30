@@ -256,6 +256,30 @@ func main() {
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(createdChirp)
 	})
+	// Get all chirps endpoint
+	mux.HandleFunc("GET /api/chirps", func(w http.ResponseWriter, r *http.Request) {
+		dbChirps, err := apiCfg.db.GetAllChirps(r.Context())
+		if err != nil {
+			log.Printf("Failed to get chirps: %v", err)
+			http.Error(w, "Failed to get chirps", http.StatusInternalServerError)
+			return
+		}
+
+		chirps := make([]Chirp, 0, len(dbChirps))
+		for _, c := range dbChirps {
+			chirps = append(chirps, Chirp{
+				ID:        c.ID,
+				CreatedAt: c.CreatedAt,
+				UpdatedAt: c.UpdatedAt,
+				Body:      c.Body,
+				UserID:    c.UserID,
+			})
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(chirps)
+	})
 
 	// Reset hits endpoint
 	mux.HandleFunc("POST /admin/reset", func(w http.ResponseWriter, r *http.Request) {
