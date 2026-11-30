@@ -16,6 +16,7 @@ import (
 	
     "github.com/joho/godotenv"
     "github.com/zanis-vuskans/chirpy/internal/database"
+	"github.com/zanis-vuskans/chirpy/internal/auth"
     _ "github.com/lib/pq"
 )
 
@@ -33,6 +34,19 @@ type chirpRequest struct {
 
 type createUserRequest struct {
     Email string `json:"email"`
+	Password string `json:"password"`
+}
+
+type loginUserRequest struct {
+	Email string `json:"email"`
+	Password string `json:"password"`
+}
+// Response type without the password hash
+type userResponse struct {
+	ID        uuid.UUID `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Email     string    `json:"email"`
 }
 
 type chirpResponse struct {
@@ -46,6 +60,7 @@ type User struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Email     string    `json:"email"`
+	HashedPassword string `json:"hashed_password"`
 }
 type Chirp struct {
 	ID        uuid.UUID `json:"id"`
@@ -65,17 +80,35 @@ func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 }
 
 // add user to database
-func (cfg *apiConfig) createUser(email string) (User, error) {
-	user, err := cfg.db.CreateUser(context.Background(), email)
+func (cfg *apiConfig) createUser(email, hashedPassword string) (User, error) {
+	user, err := cfg.db.CreateUser(context.Background(), database.CreateUserParams{
+		Email:          email,
+		HashedPassword: hashedPassword,
+	})
 	if err != nil {
 		return User{}, err
 	}
 
 	return User{
+		ID:             user.ID,
+		CreatedAt:      user.CreatedAt,
+		UpdatedAt:      user.UpdatedAt,
+		Email:          user.Email,
+		HashedPassword: user.HashedPassword,
+	}, nil
+}
+// get user by email from database
+func (cfg *apiConfig) getUserByEmail(email string) (User, error) {
+	user, err := cfg.db.GetUserByEmail(context.Background(), email)
+	if err != nil {
+		return User{}, err
+	}
+	return User{
 		ID:        user.ID,
 		CreatedAt: user.CreatedAt,
 		UpdatedAt: user.UpdatedAt,
 		Email:     user.Email,
+		HashedPassword: user.HashedPassword,
 	}, nil
 }
 
@@ -338,7 +371,7 @@ func main() {
 		w.Write([]byte("Hits reset to 0"))
 	})
 
-	// users endpoint
+	// Create user endpoint
 	mux.HandleFunc("POST /api/users", func(w http.ResponseWriter, r *http.Request) {
 		// Decode JSON request body
 		decoder := json.NewDecoder(r.Body)
@@ -348,7 +381,13 @@ func main() {
 			http.Error(w, "Invalid JSON", http.StatusBadRequest)
 			return
 		}
-		createdUser, err := apiCfg.createUser(req.Email)
+		hashed, err := auth.HashPassword(req.Password)
+		if err != nil {
+			log.Printf("Failed to hash password: %v", err)
+			http.Error(w, "Failed to hash password", http.StatusInternalServerError)
+			return
+		}
+		createdUser, err := apiCfg.createUser(req.Email, hashed)
 		if err != nil {
 			log.Printf("Failed to create user: %v", err)
 			http.Error(w, "Failed to create user", http.StatusInternalServerError)
@@ -360,9 +399,46 @@ func main() {
 		json.NewEncoder(w).Encode(createdUser)
 
 	})
+	// Log in user endpoint
+	mux.HandleFunc("POST /api/login", func(w http.ResponseWriter, r *http.Request) {
+		// Decode JSON request body
+		decoder := json.NewDecoder(r.Body)
+		var req loginUserRequest
+		err := decoder.Decode(&req)
+		if err != nil {
+			http.Error(w, "Invalid JSON", http.StatusBadRequest)
+			return
+		}
 
+		// Check if user exists and password is correct
+		user, err := apiCfg.db.GetUserByEmail(r.Context(), req.Email)
+		if err != nil {
+			log.Printf("Failed to get user: %v", err)
+			http.Error(w, "Invalid email or password", http.StatusUnauthorized)
+			return
+		}
 
+		isMatch, err := auth.CheckPasswordHash(req.Password, user.HashedPassword)
+		if err != nil {
+			log.Printf("Failed to check password hash: %v", err)
+			http.Error(w, "Internal server error", http.StatusInternalServerError)
+			return
+		}
 
+		if !isMatch {
+			http.Error(w, "Invalid email or password", http.StatusUnauthorized)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(userResponse{
+			ID:        user.ID,
+			CreatedAt: user.CreatedAt,
+			UpdatedAt: user.UpdatedAt,
+			Email:     user.Email,
+		})
+	})
 
 	// Create the HTTP server
 	server := &http.Server{
