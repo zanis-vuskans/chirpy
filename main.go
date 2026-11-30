@@ -28,6 +28,7 @@ type apiConfig struct {
 
 type chirpRequest struct {
     Body string `json:"body"`
+	UserID uuid.UUID `json:"user_id"`
 }
 
 type createUserRequest struct {
@@ -38,11 +39,20 @@ type chirpResponse struct {
     Error string `json:"error,omitempty"`
     CleanedBody string `json:"cleaned_body,omitempty"`
 }
+
+// database models
 type User struct {
 	ID        uuid.UUID `json:"id"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Email     string    `json:"email"`
+}
+type Chirp struct {
+	ID        uuid.UUID `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Body      string    `json:"body"`
+ 	UserID   uuid.UUID `json:"user_id"`
 }
 
 // Middleware that increments the counter for every request
@@ -69,6 +79,35 @@ func (cfg *apiConfig) createUser(email string) (User, error) {
 	}, nil
 }
 
+// add chirp to database
+func (cfg *apiConfig) createChirp(body string, userID uuid.UUID) (Chirp, error) {
+	chirp, err := cfg.db.CreateChirp(context.Background(), database.CreateChirpParams{
+		Body:   body,
+		UserID: userID,
+	})
+	
+	if err != nil {
+		return Chirp{}, err
+	}
+
+	return Chirp{
+		ID:        chirp.ID,
+		CreatedAt: chirp.CreatedAt,
+		UpdatedAt: chirp.UpdatedAt,
+		Body:      chirp.Body,
+		UserID:   chirp.UserID,
+	}, nil
+}
+
+
+
+
+
+
+
+
+
+
 func main() {
 	// Load environment variables from .env
     err := godotenv.Load()
@@ -92,7 +131,7 @@ func main() {
 
 	const port = "8080"
 	
-
+	// Create an instance of apiConfig
 	apiCfg := apiConfig{
 		db: dbQueries,
 	}
@@ -122,7 +161,56 @@ func main() {
 	})
 
 	// Chirp validation endpoint
-	mux.HandleFunc("POST /api/validate_chirp", func(w http.ResponseWriter, r *http.Request) {
+	// mux.HandleFunc("POST /api/validate_chirp", func(w http.ResponseWriter, r *http.Request) {
+	// 	// Decode JSON request body
+	// 	decoder := json.NewDecoder(r.Body)
+
+	// 	var req chirpRequest
+	// 	err := decoder.Decode(&req)
+	// 	if err != nil {
+	// 		w.WriteHeader(http.StatusBadRequest)
+	// 		json.NewEncoder(w).Encode(chirpResponse{
+	// 			Error: "Invalid JSON",
+	// 		})
+	// 		return
+	// 	}
+
+	// 	// Validate chirp length (maximum 140 characters)
+	// 	if len(req.Body) > 140 {
+	// 		w.WriteHeader(http.StatusBadRequest)
+	// 		json.NewEncoder(w).Encode(chirpResponse{
+	// 			Error: "Chirp is too long",
+	// 		})
+	// 		return
+	// 	}
+
+	// 	// Chirp is valid
+	// 	words := strings.Fields(req.Body)
+	// 	for i, word := range words {
+	// 		word = strings.ToLower(word)
+	// 		if word == "kerfuffle" || word == "sharbert" || word == "fornax" {
+	// 			words[i] = "****"
+	// 		}
+	// 	}
+		
+	// 	req.Body = strings.Join(words, " ")
+
+	// 	w.WriteHeader(http.StatusOK)
+	// 	w.Header().Set("Content-Type", "application/json")
+	// 	json.NewEncoder(w).Encode(chirpResponse{
+	// 		CleanedBody: req.Body,
+	// 	})
+	// })
+
+	// Health endpoint
+	mux.HandleFunc("GET /api/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("OK"))
+	})
+
+	// Create Chirp endpoint
+	mux.HandleFunc("POST /api/chirps", func(w http.ResponseWriter, r *http.Request) {
 		// Decode JSON request body
 		decoder := json.NewDecoder(r.Body)
 
@@ -156,18 +244,17 @@ func main() {
 		
 		req.Body = strings.Join(words, " ")
 
-		w.WriteHeader(http.StatusOK)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(chirpResponse{
-			CleanedBody: req.Body,
-		})
-	})
+		createdChirp, err := apiCfg.createChirp(req.Body, req.UserID)
 
-	// Health endpoint
-	mux.HandleFunc("GET /api/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("OK"))
+		if err != nil {
+			log.Printf("Failed to create chirp: %v", err)
+			http.Error(w, "Failed to create chirp", http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(createdChirp)
 	})
 
 	// Reset hits endpoint
@@ -177,15 +264,20 @@ func main() {
 			http.Error(w, "Reset endpoint is only available in dev environment", http.StatusForbidden)
 			return
 		}
-		
+		//delete all users from database
 		err := apiCfg.db.DeleteAllUsers(r.Context())
 		if err != nil {
 			log.Printf("Failed to delete users: %v", err)
 			http.Error(w, "Failed to delete users", http.StatusInternalServerError)
 			return
 		}
-
-
+		//delete all chirps from database
+		err = apiCfg.db.DeleteAllChirps(r.Context())
+		if err != nil {
+			log.Printf("Failed to delete chirps: %v", err)
+			http.Error(w, "Failed to delete chirps", http.StatusInternalServerError)
+			return
+		}
 
 		apiCfg.fileserverHits.Store(0)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
