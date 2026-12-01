@@ -6,6 +6,8 @@ import (
 	"github.com/alexedwards/argon2id"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"net/http"
+	"strings"
 )
 
 func HashPassword(password string) (string, error) {
@@ -51,4 +53,20 @@ func ValidateJWT(tokenString, tokenSecret string) (uuid.UUID, error) {
 	}
 
 	return userID, nil
+}
+
+
+func GetBearerToken(headers http.Header) (string, error) {
+	//Auth information will come into our server in the Authorization header
+	//it will look like this: Bearer TOKEN_STRING
+	authHeader := headers.Get("Authorization")
+	if authHeader == "" {
+		return "", fmt.Errorf("authorization header is missing")
+	}
+
+	if !strings.HasPrefix(authHeader, "Bearer ") {
+		return "", fmt.Errorf("invalid authorization header format")
+	}
+	//Return the token string without the "Bearer " prefix
+	return authHeader[7:], nil
 }

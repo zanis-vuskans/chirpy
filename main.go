@@ -25,11 +25,12 @@ import (
 type apiConfig struct {
 	fileserverHits atomic.Int32
 	db             *database.Queries
+	secretKey      string
 }
 
 type chirpRequest struct {
     Body string `json:"body"`
-	UserID uuid.UUID `json:"user_id"`
+	//UserID uuid.UUID `json:"user_id"`
 }
 
 type createUserRequest struct {
@@ -40,6 +41,7 @@ type createUserRequest struct {
 type loginUserRequest struct {
 	Email string `json:"email"`
 	Password string `json:"password"`
+	ExpiresIn *int `json:"expires_in_seconds"`
 }
 // Response type without the password hash
 type userResponse struct {
@@ -47,6 +49,7 @@ type userResponse struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Email     string    `json:"email"`
+	Token	 string    `json:"token,omitempty"`
 }
 
 type chirpResponse struct {
@@ -151,6 +154,7 @@ func main() {
     // Get environment variables
     dbURL := os.Getenv("DB_URL")
 	platform := os.Getenv("PLATFORM")
+	secretKey := os.Getenv("JWT_SECRET_KEY")
 
 	//Open database connection
 	db, err := sql.Open("postgres", dbURL)
@@ -167,6 +171,7 @@ func main() {
 	// Create an instance of apiConfig
 	apiCfg := apiConfig{
 		db: dbQueries,
+		secretKey: secretKey,
 	}
 
 	// Create a new ServeMux
@@ -244,12 +249,25 @@ func main() {
 
 	// Create Chirp endpoint
 	mux.HandleFunc("POST /api/chirps", func(w http.ResponseWriter, r *http.Request) {
+		// Check for Authorization header
+		bearerToken, err := auth.GetBearerToken(r.Header)
+		if err != nil {
+			http.Error(w, "Missing Authorization header", http.StatusUnauthorized)
+			return
+		}
+		validatedUserID, err := auth.ValidateJWT(bearerToken, apiCfg.secretKey)
+		if err != nil {
+			http.Error(w, "Invalid token", http.StatusUnauthorized)
+			return
+		}
+
 		// Decode JSON request body
 		decoder := json.NewDecoder(r.Body)
 
 		var req chirpRequest
-		err := decoder.Decode(&req)
+		err = decoder.Decode(&req)
 		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			json.NewEncoder(w).Encode(chirpResponse{
 				Error: "Invalid JSON",
@@ -259,6 +277,7 @@ func main() {
 
 		// Validate chirp length (maximum 140 characters)
 		if len(req.Body) > 140 {
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			json.NewEncoder(w).Encode(chirpResponse{
 				Error: "Chirp is too long",
@@ -277,7 +296,7 @@ func main() {
 		
 		req.Body = strings.Join(words, " ")
 
-		createdChirp, err := apiCfg.createChirp(req.Body, req.UserID)
+		createdChirp, err := apiCfg.createChirp(req.Body, validatedUserID)
 
 		if err != nil {
 			log.Printf("Failed to create chirp: %v", err)
@@ -289,6 +308,8 @@ func main() {
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(createdChirp)
 	})
+
+
 	// Get all chirps endpoint
 	mux.HandleFunc("GET /api/chirps", func(w http.ResponseWriter, r *http.Request) {
 		dbChirps, err := apiCfg.db.GetAllChirps(r.Context())
@@ -430,6 +451,27 @@ func main() {
 			return
 		}
 
+
+		defaultExpiresIn := 3600
+		if req.ExpiresIn != nil {
+			defaultExpiresIn := 3600
+			if *req.ExpiresIn <= 0 {
+				http.Error(w, "expires_in_seconds must be a positive integer", http.StatusBadRequest)
+				return
+			}
+			if *req.ExpiresIn > defaultExpiresIn {
+				req.ExpiresIn = &defaultExpiresIn
+			}
+		} else {
+			req.ExpiresIn = &defaultExpiresIn
+		}
+		token, err := auth.MakeJWT(user.ID, apiCfg.secretKey, time.Duration(*req.ExpiresIn)*time.Second)
+		if err != nil {
+			log.Printf("Failed to create JWT: %v", err)
+			http.Error(w, "Failed to create JWT", http.StatusInternalServerError)
+			return
+		}
+
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(userResponse{
@@ -437,6 +479,7 @@ func main() {
 			CreatedAt: user.CreatedAt,
 			UpdatedAt: user.UpdatedAt,
 			Email:     user.Email,
+			Token:     token,
 		})
 	})
 
