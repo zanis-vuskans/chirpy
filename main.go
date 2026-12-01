@@ -43,13 +43,14 @@ type loginUserRequest struct {
 	Password string `json:"password"`
 	ExpiresIn *int `json:"expires_in_seconds"`
 }
-// Response type without the password hash
+
 type userResponse struct {
 	ID        uuid.UUID `json:"id"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Email     string    `json:"email"`
 	Token	 string    `json:"token,omitempty"`
+	RefreshToken string `json:"refresh_token,omitempty"`
 }
 
 type chirpResponse struct {
@@ -71,6 +72,14 @@ type Chirp struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	Body      string    `json:"body"`
  	UserID   uuid.UUID `json:"user_id"`
+}
+type RefreshToken struct {
+	Token     string    `json:"token"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	UserID    uuid.UUID `json:"user_id"`
+	ExpiresAt time.Time `json:"expires_at"`
+	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
 }
 
 // Middleware that increments the counter for every request
@@ -135,11 +144,31 @@ func (cfg *apiConfig) createChirp(body string, userID uuid.UUID) (Chirp, error) 
 	}, nil
 }
 
+// add refresh token to database
+func (cfg *apiConfig) createRefreshToken(token string, userID uuid.UUID, expiresAt time.Time) (RefreshToken, error) {
+	refreshToken, err := cfg.db.CreateRefreshToken(context.Background(), database.CreateRefreshTokenParams{
+		UserID:    userID,
+		Token:     token,
+		ExpiresAt: expiresAt,
+	})
+	if err != nil {
+		return RefreshToken{}, err
+	}
 
+	var revokedAt *time.Time
+	if refreshToken.RevokedAt.Valid {
+		revokedAt = &refreshToken.RevokedAt.Time
+	}
 
-
-
-
+	return RefreshToken{
+		Token:     refreshToken.Token,
+		CreatedAt: refreshToken.CreatedAt,
+		UpdatedAt: refreshToken.UpdatedAt,
+		UserID:    refreshToken.UserID,
+		ExpiresAt: refreshToken.ExpiresAt,
+		RevokedAt: revokedAt,
+	}, nil
+}
 
 
 
@@ -399,6 +428,7 @@ func main() {
 		var req createUserRequest
 		err := decoder.Decode(&req)
 		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
 			http.Error(w, "Invalid JSON", http.StatusBadRequest)
 			return
 		}
@@ -420,6 +450,7 @@ func main() {
 		json.NewEncoder(w).Encode(createdUser)
 
 	})
+
 	// Log in user endpoint
 	mux.HandleFunc("POST /api/login", func(w http.ResponseWriter, r *http.Request) {
 		// Decode JSON request body
@@ -451,24 +482,36 @@ func main() {
 			return
 		}
 
-
-		defaultExpiresIn := 3600
+		// ACCESS TOKEN
+		accessTokenDefaultExpiresIn := 3600 // 1 hour in seconds
+		
 		if req.ExpiresIn != nil {
-			defaultExpiresIn := 3600
 			if *req.ExpiresIn <= 0 {
 				http.Error(w, "expires_in_seconds must be a positive integer", http.StatusBadRequest)
 				return
 			}
-			if *req.ExpiresIn > defaultExpiresIn {
-				req.ExpiresIn = &defaultExpiresIn
+			if *req.ExpiresIn > accessTokenDefaultExpiresIn {
+				req.ExpiresIn = &accessTokenDefaultExpiresIn
 			}
 		} else {
-			req.ExpiresIn = &defaultExpiresIn
+			req.ExpiresIn = &accessTokenDefaultExpiresIn
 		}
 		token, err := auth.MakeJWT(user.ID, apiCfg.secretKey, time.Duration(*req.ExpiresIn)*time.Second)
 		if err != nil {
 			log.Printf("Failed to create JWT: %v", err)
 			http.Error(w, "Failed to create JWT", http.StatusInternalServerError)
+			return
+		}
+
+		// REFRESH TOKEN
+
+		// Generate a refresh token and store it in the database
+		refreshTokenDefaultExpiresIn := 5184000 // 60 days in seconds
+		refreshTokenExpiresAt := time.Now().Add(time.Duration(refreshTokenDefaultExpiresIn) * time.Second)
+		refreshToken, err := apiCfg.createRefreshToken(auth.MakeRefreshToken(), user.ID, refreshTokenExpiresAt)
+		if err != nil {
+			log.Printf("Failed to create refresh token: %v", err)
+			http.Error(w, "Failed to create refresh token", http.StatusInternalServerError)
 			return
 		}
 
@@ -480,6 +523,7 @@ func main() {
 			UpdatedAt: user.UpdatedAt,
 			Email:     user.Email,
 			Token:     token,
+			RefreshToken: refreshToken.Token,
 		})
 	})
 

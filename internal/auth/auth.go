@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 	"net/http"
 	"strings"
+	"crypto/rand"
+	"encoding/hex"
 )
 
 func HashPassword(password string) (string, error) {
@@ -69,4 +71,15 @@ func GetBearerToken(headers http.Header) (string, error) {
 	}
 	//Return the token string without the "Bearer " prefix
 	return authHeader[7:], nil
+}
+
+//Returns a random 256-bit hex-encoded string.
+func MakeRefreshToken() string {
+	key := make([]byte, 32)
+	_, err := rand.Read(key)
+	if err != nil {
+		panic(err)
+	}
+	refreshToken := hex.EncodeToString(key)
+	return refreshToken
 }
