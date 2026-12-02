@@ -177,6 +177,29 @@ func (cfg *apiConfig) createChirp(body string, userID uuid.UUID) (Chirp, error) 
 		UserID:   chirp.UserID,
 	}, nil
 }
+// get chirp by ID from database
+func (cfg *apiConfig) getChirpByID(chirpID uuid.UUID) (Chirp, error) {
+	chirp, err := cfg.db.GetChirpByID(context.Background(), chirpID)
+	if err != nil {
+		return Chirp{}, err
+	}
+	return Chirp{
+		ID:        chirp.ID,
+		CreatedAt: chirp.CreatedAt,
+		UpdatedAt: chirp.UpdatedAt,
+		Body:      chirp.Body,
+		UserID:   chirp.UserID,
+	}, nil
+}
+
+// delete chirp by ID and user ID from database
+func (cfg *apiConfig) deleteChirpByID(chirpID, userID uuid.UUID) error {
+	err := cfg.db.DeleteChirpByID(context.Background(), database.DeleteChirpByIDParams{
+		ID:     chirpID,
+		UserID: userID,
+	})
+	return err
+}
 
 // add refresh token to database
 func (cfg *apiConfig) createRefreshToken(token string, userID uuid.UUID, expiresAt time.Time) (RefreshToken, error) {
@@ -203,8 +226,6 @@ func (cfg *apiConfig) createRefreshToken(token string, userID uuid.UUID, expires
 		RevokedAt: revokedAt,
 	}, nil
 }
-
-
 
 
 func main() {
@@ -453,6 +474,49 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(chirp)
+	})
+
+	// Delete chirp by ID endpoint
+	mux.HandleFunc("DELETE /api/chirps/{chirpID}", func(w http.ResponseWriter, r *http.Request) {
+		// Check for Authorization header
+		bearerToken, err := auth.GetBearerToken(r.Header)
+		if err != nil {
+			http.Error(w, "Missing Authorization header", http.StatusUnauthorized)
+			return
+		}
+		// Validate the JWT and get the user ID
+		validatedUserID, err := auth.ValidateJWT(bearerToken, apiCfg.secretKey)
+		if err != nil {
+			http.Error(w, "Invalid token", http.StatusUnauthorized)
+			return
+		}
+		// Parse the chirp ID from the URL path
+		chirpID, err := uuid.Parse(r.PathValue("chirpID"))
+		if err != nil {
+			http.Error(w, "Invalid chirp ID", http.StatusBadRequest)
+			return
+		}
+		// Check if the chirp exists and belongs to the authenticated user
+		chirp, err := apiCfg.getChirpByID(chirpID)
+		if err != nil {
+			log.Printf("Failed to get chirp: %v", err)
+			http.Error(w, "Chirp not found", http.StatusNotFound)
+			return
+		}
+		if chirp.UserID != validatedUserID {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+
+		// Delete the chirp
+		err = apiCfg.deleteChirpByID(chirpID, validatedUserID)
+		if err != nil {
+			log.Printf("Failed to delete chirp: %v", err)
+			http.Error(w, "Failed to delete chirp", http.StatusInternalServerError)
+			return
+		}
+
+		w.WriteHeader(http.StatusNoContent)
 	})
 
 	// Reset hits endpoint

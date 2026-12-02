@@ -12,6 +12,10 @@ RETURNING *;
 -- name: DeleteAllChirps :exec
 DELETE FROM chirps;
 
+-- name: DeleteChirpByID :exec
+DELETE FROM chirps
+WHERE id = $1 AND user_id = $2;
+
 
 -- name: GetAllChirps :many
 SELECT * FROM chirps
