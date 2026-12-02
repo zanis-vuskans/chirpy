@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"time"
 	"context"
+	"errors"
 
 	
     "github.com/joho/godotenv"
@@ -89,6 +90,20 @@ func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-cache")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// helper function to extract the Bearer token from the Authorization header
+func bearerToken(r *http.Request) (string, error) {
+	h := r.Header.Get("Authorization")
+	const prefix = "Bearer "
+	if len(h) < len(prefix) || !strings.EqualFold(h[:len(prefix)], prefix) {
+		return "", errors.New("missing or malformed authorization header")
+	}
+	tok := strings.TrimSpace(h[len(prefix):])
+	if tok == "" {
+		return "", errors.New("missing token")
+	}
+	return tok, nil
 }
 
 // add user to database
@@ -214,6 +229,11 @@ func main() {
 		http.StripPrefix("/app", fileServer),
 	))
 
+	
+	// ENDPOINTS
+
+
+
 	// Metrics endpoint
 	mux.HandleFunc("GET /admin/metrics", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -226,48 +246,6 @@ func main() {
 				</body>
 			</html>`, apiCfg.fileserverHits.Load())
 	})
-
-	// Chirp validation endpoint
-	// mux.HandleFunc("POST /api/validate_chirp", func(w http.ResponseWriter, r *http.Request) {
-	// 	// Decode JSON request body
-	// 	decoder := json.NewDecoder(r.Body)
-
-	// 	var req chirpRequest
-	// 	err := decoder.Decode(&req)
-	// 	if err != nil {
-	// 		w.WriteHeader(http.StatusBadRequest)
-	// 		json.NewEncoder(w).Encode(chirpResponse{
-	// 			Error: "Invalid JSON",
-	// 		})
-	// 		return
-	// 	}
-
-	// 	// Validate chirp length (maximum 140 characters)
-	// 	if len(req.Body) > 140 {
-	// 		w.WriteHeader(http.StatusBadRequest)
-	// 		json.NewEncoder(w).Encode(chirpResponse{
-	// 			Error: "Chirp is too long",
-	// 		})
-	// 		return
-	// 	}
-
-	// 	// Chirp is valid
-	// 	words := strings.Fields(req.Body)
-	// 	for i, word := range words {
-	// 		word = strings.ToLower(word)
-	// 		if word == "kerfuffle" || word == "sharbert" || word == "fornax" {
-	// 			words[i] = "****"
-	// 		}
-	// 	}
-		
-	// 	req.Body = strings.Join(words, " ")
-
-	// 	w.WriteHeader(http.StatusOK)
-	// 	w.Header().Set("Content-Type", "application/json")
-	// 	json.NewEncoder(w).Encode(chirpResponse{
-	// 		CleanedBody: req.Body,
-	// 	})
-	// })
 
 	// Health endpoint
 	mux.HandleFunc("GET /api/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -338,6 +316,71 @@ func main() {
 		json.NewEncoder(w).Encode(createdChirp)
 	})
 
+	// Create Access Token from Refresh Token endpoint
+	mux.HandleFunc("POST /api/refresh", func(w http.ResponseWriter, r *http.Request) {
+		// Check for Authorization header
+		refreshToken, err := bearerToken(r)
+		if err != nil {
+			http.Error(w, "Invalid authorization header", http.StatusUnauthorized)
+			return
+		}
+
+		// Validate the refresh token - check if it exists in the database and is not expired or revoked
+		dbRefreshToken, err := apiCfg.db.GetRefreshToken(r.Context(), refreshToken)
+		if err != nil {
+			log.Printf("Failed to get refresh token: %v", err)
+			http.Error(w, "Invalid refresh token", http.StatusUnauthorized)
+			return
+		}
+		if dbRefreshToken.RevokedAt.Valid {
+			http.Error(w, "Refresh token has been revoked", http.StatusUnauthorized)
+			return
+		}
+		if time.Now().After(dbRefreshToken.ExpiresAt) {
+			http.Error(w, "Refresh token has expired", http.StatusUnauthorized)
+			return
+		}
+
+		// generate a new access token for the user associated with the refresh token
+		token, err := auth.MakeJWT(dbRefreshToken.UserID, apiCfg.secretKey, time.Hour)
+		if err != nil {
+			log.Printf("Failed to create access token: %v", err)
+			http.Error(w, "failed to create access token", http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(map[string]string{"token": token})
+	})
+
+	// Revoke refresh token endpoint
+	mux.HandleFunc("POST /api/revoke", func(w http.ResponseWriter, r *http.Request) {
+		// Check for Authorization header
+		refreshToken, err := bearerToken(r)
+		if err != nil {
+			http.Error(w, "Invalid authorization header", http.StatusUnauthorized)
+			return
+		}
+
+		// Validate the refresh token - check if it exists in the database
+		_, err = apiCfg.db.GetRefreshToken(r.Context(), refreshToken)
+		if err != nil {
+			log.Printf("Failed to get refresh token: %v", err)
+			http.Error(w, "Invalid refresh token", http.StatusUnauthorized)
+			return
+		}
+
+		// Revoke the refresh token by setting the revoked_at timestamp
+		err = apiCfg.db.RevokeRefreshToken(r.Context(), refreshToken)
+		if err != nil {
+			log.Printf("Failed to revoke refresh token: %v", err)
+			http.Error(w, "Failed to revoke refresh token", http.StatusInternalServerError)
+			return
+		}
+
+		w.WriteHeader(http.StatusNoContent)
+	})
 
 	// Get all chirps endpoint
 	mux.HandleFunc("GET /api/chirps", func(w http.ResponseWriter, r *http.Request) {
@@ -412,6 +455,13 @@ func main() {
 		if err != nil {
 			log.Printf("Failed to delete chirps: %v", err)
 			http.Error(w, "Failed to delete chirps", http.StatusInternalServerError)
+			return
+		}
+		//delete all refresh tokens from database
+		err = apiCfg.db.DeleteAllRefreshTokens(r.Context())
+		if err != nil {
+			log.Printf("Failed to delete refresh tokens: %v", err)
+			http.Error(w, "Failed to delete refresh tokens", http.StatusInternalServerError)
 			return
 		}
 
@@ -526,6 +576,10 @@ func main() {
 			RefreshToken: refreshToken.Token,
 		})
 	})
+
+
+
+
 
 	// Create the HTTP server
 	server := &http.Server{
