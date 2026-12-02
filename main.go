@@ -139,6 +139,25 @@ func (cfg *apiConfig) getUserByEmail(email string) (User, error) {
 	}, nil
 }
 
+// update user email and password in database
+func (cfg *apiConfig) updateUserEmailAndPassword(userID uuid.UUID, newEmail, newHashedPassword string) (User, error) {
+	updatedUser, err := cfg.db.UpdateUserEmailAndPassword(context.Background(), database.UpdateUserEmailAndPasswordParams{
+		Email:          newEmail,
+		HashedPassword: newHashedPassword,
+		ID:             userID,
+	})
+	if err != nil {
+		return User{}, err
+	}
+	return User{
+		ID:        updatedUser.ID,
+		CreatedAt: updatedUser.CreatedAt,
+		UpdatedAt: updatedUser.UpdatedAt,
+		Email:     updatedUser.Email,
+		HashedPassword: updatedUser.HashedPassword,
+	}, nil
+}
+
 // add chirp to database
 func (cfg *apiConfig) createChirp(body string, userID uuid.UUID) (Chirp, error) {
 	chirp, err := cfg.db.CreateChirp(context.Background(), database.CreateChirpParams{
@@ -577,7 +596,52 @@ func main() {
 		})
 	})
 
+	// Update user endpoint
+	mux.HandleFunc("PUT /api/users", func(w http.ResponseWriter, r *http.Request){
+		// Check for Authorization header
+		bearerToken, err := auth.GetBearerToken(r.Header)
+		if err != nil {
+			http.Error(w, "Missing Authorization header", http.StatusUnauthorized)
+			return
+		}
+		// Validate the JWT and get the user ID
+		validatedUserID, err := auth.ValidateJWT(bearerToken, apiCfg.secretKey)
+		if err != nil {
+			http.Error(w, "Invalid token", http.StatusUnauthorized)
+			return
+		}
 
+		// Decode JSON request body
+		decoder := json.NewDecoder(r.Body)
+		var req loginUserRequest
+		err = decoder.Decode(&req)
+		if err != nil {
+			http.Error(w, "Invalid JSON", http.StatusBadRequest)
+			return
+		}
+
+
+		newEmail := req.Email
+
+		// Hash the new password
+		newHashedPassword, err := auth.HashPassword(req.Password)
+		if err != nil {
+			log.Printf("Failed to hash password: %v", err)
+			http.Error(w, "Failed to hash password", http.StatusInternalServerError)
+			return
+		}
+		updatedUser, err := apiCfg.updateUserEmailAndPassword(validatedUserID, newEmail, newHashedPassword)
+		if err != nil {
+			log.Printf("Failed to update user: %v", err)
+			http.Error(w, "Failed to update user", http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(updatedUser)
+
+	})
 
 
 
