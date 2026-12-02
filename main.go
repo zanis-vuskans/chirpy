@@ -52,11 +52,19 @@ type userResponse struct {
 	Email     string    `json:"email"`
 	Token	 string    `json:"token,omitempty"`
 	RefreshToken string `json:"refresh_token,omitempty"`
+	IsChirpyRed bool `json:"is_chirpy_red,omitempty"`
 }
 
 type chirpResponse struct {
     Error string `json:"error,omitempty"`
     CleanedBody string `json:"cleaned_body,omitempty"`
+}
+
+type webhookRequest struct {
+	Event string `json:"event"`
+	Data  struct {
+		UserID string `json:"user_id"`
+	} `json:"data"`
 }
 
 // database models
@@ -66,6 +74,7 @@ type User struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	Email     string    `json:"email"`
 	HashedPassword string `json:"hashed_password"`
+	IsChirpyRed bool `json:"is_chirpy_red"`
 }
 type Chirp struct {
 	ID        uuid.UUID `json:"id"`
@@ -122,6 +131,7 @@ func (cfg *apiConfig) createUser(email, hashedPassword string) (User, error) {
 		UpdatedAt:      user.UpdatedAt,
 		Email:          user.Email,
 		HashedPassword: user.HashedPassword,
+		IsChirpyRed:    user.IsChirpyRed,
 	}, nil
 }
 // get user by email from database
@@ -136,6 +146,7 @@ func (cfg *apiConfig) getUserByEmail(email string) (User, error) {
 		UpdatedAt: user.UpdatedAt,
 		Email:     user.Email,
 		HashedPassword: user.HashedPassword,
+		IsChirpyRed:    user.IsChirpyRed,
 	}, nil
 }
 
@@ -155,6 +166,22 @@ func (cfg *apiConfig) updateUserEmailAndPassword(userID uuid.UUID, newEmail, new
 		UpdatedAt: updatedUser.UpdatedAt,
 		Email:     updatedUser.Email,
 		HashedPassword: updatedUser.HashedPassword,
+		IsChirpyRed:    updatedUser.IsChirpyRed,
+	}, nil
+}
+// upgrade user to chirpy red in database
+func (cfg *apiConfig) upgradeUserToRed(ctx context.Context, userID uuid.UUID) (User, error) {
+	updatedUser, err := cfg.db.UpgradeUserToRed(ctx, userID)
+	if err != nil {
+		return User{}, err
+	}
+	return User{
+		ID:             updatedUser.ID,
+		CreatedAt:      updatedUser.CreatedAt,
+		UpdatedAt:      updatedUser.UpdatedAt,
+		Email:          updatedUser.Email,
+		HashedPassword: updatedUser.HashedPassword,
+		IsChirpyRed:    updatedUser.IsChirpyRed,
 	}, nil
 }
 
@@ -657,6 +684,7 @@ func main() {
 			Email:     user.Email,
 			Token:     token,
 			RefreshToken: refreshToken.Token,
+			IsChirpyRed: user.IsChirpyRed,
 		})
 	})
 
@@ -707,7 +735,41 @@ func main() {
 
 	})
 
+	// Webhook endpoint
+	mux.HandleFunc("POST /api/polka/webhooks", func(w http.ResponseWriter, r *http.Request) {
+		// Decode JSON request body
+		var req webhookRequest
+		decoder := json.NewDecoder(r.Body)
+		err := decoder.Decode(&req)
+		if err != nil {
+			http.Error(w, "Invalid JSON", http.StatusBadRequest)
+			return
+		}
 
+		// Process the webhook event
+		if req.Event != "user.upgraded" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		userID, err := uuid.Parse(req.Data.UserID)
+		if err != nil {
+			http.Error(w, "Invalid user ID", http.StatusBadRequest)
+			return
+		}
+		
+		_, err = apiCfg.upgradeUserToRed(r.Context(), userID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				http.Error(w, "User not found", http.StatusNotFound)
+				return
+			}
+			log.Printf("Failed to upgrade user to Chirpy Red: %v", err)
+			http.Error(w, "Failed to upgrade user", http.StatusInternalServerError)
+			return
+		}
+
+		w.WriteHeader(http.StatusNoContent)
+	})
 
 	// Create the HTTP server
 	server := &http.Server{
