@@ -27,6 +27,7 @@ type apiConfig struct {
 	fileserverHits atomic.Int32
 	db             *database.Queries
 	secretKey      string
+	polkaKey      string
 }
 
 type chirpRequest struct {
@@ -266,6 +267,7 @@ func main() {
     dbURL := os.Getenv("DB_URL")
 	platform := os.Getenv("PLATFORM")
 	secretKey := os.Getenv("JWT_SECRET_KEY")
+	polkaKey := os.Getenv("POLKA_KEY")
 
 	//Open database connection
 	db, err := sql.Open("postgres", dbURL)
@@ -283,6 +285,7 @@ func main() {
 	apiCfg := apiConfig{
 		db: dbQueries,
 		secretKey: secretKey,
+		polkaKey: polkaKey,
 	}
 
 	// Create a new ServeMux
@@ -451,7 +454,21 @@ func main() {
 
 	// Get all chirps endpoint
 	mux.HandleFunc("GET /api/chirps", func(w http.ResponseWriter, r *http.Request) {
-		dbChirps, err := apiCfg.db.GetAllChirps(r.Context())
+		authorIDStr := r.URL.Query().Get("author_id")
+		var dbChirps []database.Chirp
+    	var err error
+
+		if authorIDStr != "" {
+			authorID, err := uuid.Parse(authorIDStr)
+			if err != nil {
+				http.Error(w, "Invalid author ID", http.StatusBadRequest)
+				return
+			}
+			dbChirps, err = apiCfg.db.GetChirpsByUserID(r.Context(), authorID)
+		} else {
+			dbChirps, err = apiCfg.db.GetAllChirps(r.Context())
+		}
+
 		if err != nil {
 			log.Printf("Failed to get chirps: %v", err)
 			http.Error(w, "Failed to get chirps", http.StatusInternalServerError)
@@ -473,6 +490,7 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(chirps)
 	})
+
 	// Get chirp by ID endpoint
 	mux.HandleFunc("GET /api/chirps/{chirpID}", func(w http.ResponseWriter, r *http.Request) {
 		chirpID, err := uuid.Parse(r.PathValue("chirpID"))
@@ -743,6 +761,16 @@ func main() {
 		err := decoder.Decode(&req)
 		if err != nil {
 			http.Error(w, "Invalid JSON", http.StatusBadRequest)
+			return
+		}
+		// Get API key from headers and compare with the one in .env
+		apiKey, err := auth.GetAPIKey(r.Header)
+		if err != nil {
+			http.Error(w, "Invalid API key", http.StatusUnauthorized)
+			return
+		}
+		if apiKey != apiCfg.polkaKey {
+			http.Error(w, "Invalid API key", http.StatusUnauthorized)
 			return
 		}
 

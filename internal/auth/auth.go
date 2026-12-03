@@ -83,3 +83,16 @@ func MakeRefreshToken() string {
 	refreshToken := hex.EncodeToString(key)
 	return refreshToken
 }
+// receive format: Authorization: ApiKey THE_KEY_HERE
+func GetAPIKey(headers http.Header) (string, error) {
+	authHeader := headers.Get("Authorization")
+	if authHeader == "" {
+		return "", fmt.Errorf("authorization header is missing")
+	}
+
+	if !strings.HasPrefix(authHeader, "ApiKey ") {
+		return "", fmt.Errorf("invalid authorization header format")
+	}
+
+	return authHeader[7:], nil
+}
