@@ -455,18 +455,31 @@ func main() {
 	// Get all chirps endpoint
 	mux.HandleFunc("GET /api/chirps", func(w http.ResponseWriter, r *http.Request) {
 		authorIDStr := r.URL.Query().Get("author_id")
+		sortDir := r.URL.Query().Get("sort")
+		if sortDir != "asc" && sortDir != "desc" && sortDir != "" {
+			sortDir = "asc"
+		}
+
 		var dbChirps []database.Chirp
     	var err error
 
 		if authorIDStr != "" {
-			authorID, err := uuid.Parse(authorIDStr)
-			if err != nil {
+			authorID, parseErr := uuid.Parse(authorIDStr)
+			if parseErr != nil {
 				http.Error(w, "Invalid author ID", http.StatusBadRequest)
 				return
 			}
-			dbChirps, err = apiCfg.db.GetChirpsByUserID(r.Context(), authorID)
+			if sortDir == "desc" {
+				dbChirps, err = apiCfg.db.GetChirpsByUserIDDesc(r.Context(), authorID)
+			} else {
+				dbChirps, err = apiCfg.db.GetChirpsByUserIDAsc(r.Context(), authorID)
+			}
 		} else {
-			dbChirps, err = apiCfg.db.GetAllChirps(r.Context())
+			if sortDir == "desc" {
+				dbChirps, err = apiCfg.db.GetAllChirpsDesc(r.Context())
+			} else {
+				dbChirps, err = apiCfg.db.GetAllChirpsAsc(r.Context())
+			}
 		}
 
 		if err != nil {
